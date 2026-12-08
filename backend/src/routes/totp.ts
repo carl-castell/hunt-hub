@@ -12,11 +12,17 @@ import { audit } from '@/services/audit';
 import { authLimiter, backupCodeLimiter } from '@/middlewares/rateLimiter';
 import { logError } from '@/utils/logError';
 
+/**
+ * Two-factor login for admins on the server-rendered pages: entering the code
+ * after the password, first-time setup with a QR code, the one-time backup
+ * codes, and logging in with a backup code. Between password and code the
+ * session only holds `pendingAdminId`, which expires, never a logged-in user.
+ * The React app does the same through `trpc/routers/auth.ts`.
+ */
+
 const totpRouter: Router = express.Router();
 
-// ---------------------------------------------------------------------------
-// Middleware
-// ---------------------------------------------------------------------------
+// ── Middleware ──────────────────────────────────────────────────────────────
 
 function requirePending(req: Request, res: Response, next: NextFunction) {
   if (req.session.user) return res.redirect('/admin');
@@ -35,9 +41,7 @@ function requireBackupCodes(req: Request, res: Response, next: NextFunction) {
   next();
 }
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
+// ── Helpers ─────────────────────────────────────────────────────────────────
 
 function checkToken(token: string, secret: string): boolean {
   return new TOTP({ secret: Secret.fromBase32(secret) }).validate({ token: token.trim() }) !== null;
@@ -87,9 +91,7 @@ async function completeAdminSession(req: Request, res: Response, userId: number)
   });
 }
 
-// ---------------------------------------------------------------------------
-// TOTP verify (normal login)
-// ---------------------------------------------------------------------------
+// ── TOTP verify (normal login) ──────────────────────────────────────────────
 
 totpRouter.get('/totp', requirePending, (_req: Request, res: Response) => {
   res.render('totp/verify', {
@@ -132,9 +134,7 @@ totpRouter.post('/totp', authLimiter, requirePending, async (req: Request, res: 
   }
 });
 
-// ---------------------------------------------------------------------------
-// TOTP setup (first login)
-// ---------------------------------------------------------------------------
+// ── TOTP setup (first login) ────────────────────────────────────────────────
 
 totpRouter.get('/totp/setup', requirePending, async (req: Request, res: Response) => {
   try {
@@ -224,9 +224,7 @@ totpRouter.post('/totp/setup', authLimiter, requirePending, async (req: Request,
   }
 });
 
-// ---------------------------------------------------------------------------
-// Backup codes display & download (shown once after setup)
-// ---------------------------------------------------------------------------
+// ── Backup codes display & download (shown once after setup) ────────────────
 
 totpRouter.get('/totp/backup-codes', requireBackupCodes, (req: Request, res: Response) => {
   res.render('totp/backup-codes', {
@@ -257,9 +255,7 @@ totpRouter.post('/totp/backup-codes/confirm', requireBackupCodes, async (req: Re
   await completeAdminSession(req, res, req.session.pendingAdminId!);
 });
 
-// ---------------------------------------------------------------------------
-// Backup code login (recovery)
-// ---------------------------------------------------------------------------
+// ── Backup code login (recovery) ────────────────────────────────────────────
 
 totpRouter.get('/totp/backup', requirePending, (_req: Request, res: Response) => {
   res.render('totp/backup', {

@@ -1,5 +1,11 @@
 import { S3Client, PutObjectCommand, DeleteObjectCommand } from '@aws-sdk/client-s3';
 
+/**
+ * File storage for uploaded documents and geo files: Cloudflare R2 in
+ * production, MinIO locally (STORAGE_PROVIDER=minio). Both speak the S3 API,
+ * so the rest of the code only sees `uploadFile` and `deleteFile`.
+ */
+
 const isMinio = process.env.STORAGE_PROVIDER === 'minio';
 
 const endpoint = isMinio
@@ -18,6 +24,7 @@ export const s3 = new S3Client({
 
 export const BUCKET = isMinio ? process.env.MINIO_BUCKET! : process.env.R2_BUCKET!;
 
+/** Stores a file under `key`, replacing one that is already there. */
 export async function uploadFile(key: string, buffer: Buffer, contentType: string): Promise<void> {
   await s3.send(new PutObjectCommand({
     Bucket:      BUCKET,
@@ -27,6 +34,7 @@ export async function uploadFile(key: string, buffer: Buffer, contentType: strin
   }));
 }
 
+/** Deletes the file under `key` (no error if it doesn't exist). */
 export async function deleteFile(key: string): Promise<void> {
   await s3.send(new DeleteObjectCommand({
     Bucket: BUCKET,

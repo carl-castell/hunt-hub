@@ -10,6 +10,14 @@ import { nextUnnamedNumber, numberTaken, updateStandDetails } from '@/services/s
 import { isStandStatus, STAND_STATUSES } from '@/shared/standStatus';
 import { logError } from '@/utils/logError';
 
+/**
+ * The WFS 1.1 server that QGIS talks to (see README.md in this folder):
+ * GetCapabilities, DescribeFeatureType and GetFeature for reading, and
+ * Transaction (insert, update, delete) for editing area boundaries and stands.
+ * Every request is scoped to the estate of the manager's QGIS key. Errors are
+ * answered as OWS ExceptionReports, because that is what QGIS shows the user.
+ */
+
 const WFS_NS  = 'http://www.opengis.net/wfs';
 const GML_NS  = 'http://www.opengis.net/gml';
 const OWS_NS  = 'http://www.opengis.net/ows';

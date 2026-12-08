@@ -1,6 +1,16 @@
 import { createHash } from 'crypto';
 import { audit } from '@/services/audit';
 
+/**
+ * Checks new passwords against Have I Been Pwned (k-anonymity: only the first
+ * 5 characters of the SHA-1 hash leave the server, never the password).
+ */
+
+/**
+ * Whether the password appears in a known data breach. If the service is down
+ * or slow (3 s timeout) it returns false and audits `hibp_service_error`:
+ * an outside service must not stop users from setting a password.
+ */
 export async function isPasswordPwned(
   password: string,
   context?: { userId?: number | null; ip?: string },

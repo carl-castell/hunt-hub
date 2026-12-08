@@ -8,6 +8,13 @@ import { guestGroupsTable, guestGroupMembersTable } from '../../db/schema/guest_
 import { logError } from '@/utils/logError';
 import { guestSchema } from '@/schemas';
 
+/**
+ * The manager's guest pages (server-rendered): list with search, sorting and
+ * paging, create, edit, delete, and group membership. Guests are users with
+ * the role "guest" plus their contact details. Everything is scoped to the
+ * manager's estate.
+ */
+
 const createGuestSchema = guestSchema;
 const updateGuestSchema = guestSchema;
 

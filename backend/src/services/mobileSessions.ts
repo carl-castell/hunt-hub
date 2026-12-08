@@ -5,6 +5,13 @@ import { mobileSessionsTable } from '@/db/schema/mobile_sessions'
 import { usersTable } from '@/db/schema/users'
 import { accountsTable } from '@/db/schema/accounts'
 
+/**
+ * Sessions of the iPhone app. The app can't use the browser's session cookie,
+ * so it gets a short-lived access token and a long-lived refresh token.
+ * Only SHA-256 hashes of the tokens are stored, so a database leak doesn't
+ * leak working tokens.
+ */
+
 export const ACCESS_TTL_MS = 60 * 60 * 1000             // 1 hour
 export const REFRESH_TTL_MS = 60 * 24 * 60 * 60 * 1000  // 60 days, extended on every refresh
 
@@ -15,6 +22,7 @@ export type MobileTokens = {
   refreshExpiresAt: Date
 }
 
+/** Tokens are stored and looked up only as this hash. */
 export const hashToken = (token: string) => crypto.createHash('sha256').update(token).digest('hex')
 const newToken = () => crypto.randomBytes(32).toString('base64url')
 
@@ -32,6 +40,7 @@ function issuePair(now = Date.now()) {
   }
 }
 
+/** Starts a session after a successful login and returns the first token pair. */
 export async function createMobileSession(userId: number, deviceName?: string | null) {
   const { tokens, hashes } = issuePair()
   const [row] = await db.insert(mobileSessionsTable).values({
@@ -129,6 +138,7 @@ function toSessionUser(
   }
 }
 
+/** Logs the device out: both of its tokens stop working at once. */
 export async function revokeMobileSession(sessionId: string) {
   await db.update(mobileSessionsTable)
     .set({ revokedAt: new Date() })

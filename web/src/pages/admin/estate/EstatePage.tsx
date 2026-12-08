@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button'
 type RenameForm    = { name: string }
 type AddManagerForm = { firstName: string; lastName: string; email: string }
 
+/** One estate for the admin: rename it, see and add its managers, and delete it (the name must be typed to confirm). */
 export function EstatePage() {
   const { id } = useParams<{ id: string }>()
   const estateId = Number(id)
