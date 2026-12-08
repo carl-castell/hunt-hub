@@ -4,13 +4,12 @@ import { db } from '../../db';
 import { usersTable } from '../../db/schema/users';
 import { accountsTable } from '../../db/schema/accounts';
 import { userAuthTokensTable } from '../../db/schema/user_auth_tokens';
-import bcrypt from 'bcrypt';
-import crypto from 'crypto';
 import { getBaseUrl } from '@/utils/url';
 import { sessionPool } from '@/app';
 import { audit } from '@/services/audit';
 import { logError } from '@/utils/logError';
 import { createPersonSchema, updateRoleSchema } from '@/schemas';
+import { createInvitedUser, replaceActivationToken } from '@/services/activation';
 
 export async function getPeople(req: Request, res: Response) {
   try {
@@ -39,13 +38,11 @@ export async function getPeople(req: Request, res: Response) {
   }
 }
 
-const createUserSchema = createPersonSchema;
-
 export async function postCreateUser(req: Request, res: Response) {
   try {
     const user = req.session.user!;
 
-    const result = createUserSchema.safeParse(req.body);
+    const result = createPersonSchema.safeParse(req.body);
     if (!result.success) return res.status(400).send(result.error.issues[0].message);
 
     const { firstName, lastName, email, role } = result.data;
@@ -58,26 +55,9 @@ export async function postCreateUser(req: Request, res: Response) {
 
     if (existing) return res.status(400).send('A user with that email already exists.');
 
-    const throwawayPassword = await bcrypt.hash(crypto.randomUUID(), 10);
-    const token = crypto.randomUUID();
-
-    const [newUser] = await db.transaction(async (tx) => {
-      const [created] = await tx
-        .insert(usersTable)
-        .values({ firstName, lastName, role, estateId: user.estateId! })
-        .returning();
-
-      await tx.insert(accountsTable).values({ userId: created.id, email, password: throwawayPassword, active: false });
-
-      await tx.insert(userAuthTokensTable).values({
-        userId:    created.id,
-        token,
-        type:      'activation',
-        expiresAt: new Date(Date.now() + 1000 * 60 * 60 * 48),
-      });
-
-      return [created];
-    });
+    const { user: newUser } = await db.transaction((tx) =>
+      createInvitedUser(tx, { firstName, lastName, email, role, estateId: user.estateId! }),
+    );
 
     res.redirect(`/manager/people/${newUser.id}`);
   } catch (err) {
@@ -270,17 +250,7 @@ export async function postResendActivation(req: Request, res: Response) {
       return res.status(404).send('User not found');
     }
 
-    const token = crypto.randomUUID();
-
-    await db.transaction(async (tx) => {
-      await tx.delete(userAuthTokensTable).where(eq(userAuthTokensTable.userId, Number(id)));
-      await tx.insert(userAuthTokensTable).values({
-        userId:    Number(id),
-        token,
-        type:      'activation',
-        expiresAt: new Date(Date.now() + 1000 * 60 * 60 * 48),
-      });
-    });
+    await db.transaction((tx) => replaceActivationToken(tx, Number(id)));
 
     res.redirect(`/manager/people/${id}`);
   } catch (err) {
