@@ -1,0 +1,13 @@
+{
+  // Used by `npm run build`: compiles only the app into dist/, without tests,
+  // scripts and tool configs. tsconfig.json (used by `tsc --noEmit` and the
+  // editor) still covers everything, so the tests stay type-checked.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    // Keeps the output at dist/src/..., where the Dockerfile, `npm start`
+    // and the CI migration job expect it (dist/src/index.js, dist/src/db/migrate.js).
+    "rootDir": "."
+  },
+  "include": ["src/**/*.ts"],
+  "exclude": ["src/**/*.test.ts", "src/tests/**"]
+}
