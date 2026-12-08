@@ -16,24 +16,22 @@ const OWS_NS  = 'http://www.opengis.net/ows';
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-function exception(code: string, message: string, status = 400): { status: number; body: string } {
-  return {
-    status,
-    body: `<?xml version="1.0" encoding="UTF-8"?>
-<ows:ExceptionReport xmlns:ows="${OWS_NS}" version="1.1.0" language="en">
-  <ows:Exception exceptionCode="${code}">
-    <ows:ExceptionText>${escapeXml(message)}</ows:ExceptionText>
-  </ows:Exception>
-</ows:ExceptionReport>`,
-  };
-}
-
 function escapeXml(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
 function sendXml(res: Response, status: number, body: string) {
   res.status(status).type('text/xml').send(body);
+}
+
+/** Answers with an OGC ExceptionReport, the error format QGIS shows to the user. */
+function sendException(res: Response, code: string, message: string, status = 400) {
+  sendXml(res, status, `<?xml version="1.0" encoding="UTF-8"?>
+<ows:ExceptionReport xmlns:ows="${OWS_NS}" version="1.1.0" language="en">
+  <ows:Exception exceptionCode="${code}">
+    <ows:ExceptionText>${escapeXml(message)}</ows:ExceptionText>
+  </ows:Exception>
+</ows:ExceptionReport>`);
 }
 
 function parseAreaId(typeName: string): number | null {
@@ -48,6 +46,16 @@ function parseAreaPolygonId(typeName: string): number | null {
 
 function stripNs(s: string): string {
   return s.includes(':') ? s.split(':').pop()! : s;
+}
+
+/** The element children of a node (skips text and comments). */
+function childElements(el: Element): Element[] {
+  const elements: Element[] = [];
+  for (let i = 0; i < el.childNodes.length; i++) {
+    const c = el.childNodes[i] as Element;
+    if (c.nodeType === 1) elements.push(c);
+  }
+  return elements;
 }
 
 function getChildText(el: Element, localName: string): string | null {
@@ -262,8 +270,7 @@ export async function getCapabilities(req: Request, res: Response) {
     sendXml(res, 200, body);
   } catch (err) {
     logError('[wfs:GetCapabilities]', err);
-    const e = exception('InternalError', 'Server error.', 500);
-    sendXml(res, e.status, e.body);
+    sendException(res, 'InternalError', 'Server error.', 500);
   }
 }
 
@@ -347,8 +354,7 @@ export async function getFeature(req: Request, res: Response) {
         .limit(1);
 
       if (!row) {
-        const e = exception('InvalidParameterValue', 'Area not found.', 404);
-        return sendXml(res, e.status, e.body);
+        return sendException(res, 'InvalidParameterValue', 'Area not found.', 404);
       }
 
       if (row.gml) {
@@ -363,8 +369,7 @@ export async function getFeature(req: Request, res: Response) {
     } else {
       const areaId = parseAreaId(typeNames);
       if (areaId === null) {
-        const e = exception('InvalidParameterValue', `Unknown typeNames: ${typeNames}`);
-        return sendXml(res, e.status, e.body);
+        return sendException(res, 'InvalidParameterValue', `Unknown typeNames: ${typeNames}`);
       }
 
       const [area] = await db
@@ -374,8 +379,7 @@ export async function getFeature(req: Request, res: Response) {
         .limit(1);
 
       if (!area) {
-        const e = exception('InvalidParameterValue', `Area not found.`, 404);
-        return sendXml(res, e.status, e.body);
+        return sendException(res, 'InvalidParameterValue', `Area not found.`, 404);
       }
 
       const rows = await db
@@ -416,8 +420,7 @@ export async function getFeature(req: Request, res: Response) {
     sendXml(res, 200, body);
   } catch (err) {
     logError('[wfs:GetFeature]', err);
-    const e = exception('InternalError', 'Server error.', 500);
-    sendXml(res, e.status, e.body);
+    sendException(res, 'InternalError', 'Server error.', 500);
   }
 }
 
@@ -434,64 +437,74 @@ export async function wfsGet(req: Request, res: Response) {
     case 'DescribeFeatureType': return describeFeatureType(req, res);
     case 'GetFeature':          return getFeature(req, res);
     default: {
-      const e = exception('OperationNotSupported', `Unsupported request: ${request}`);
-      return sendXml(res, e.status, e.body);
+      return sendException(res, 'OperationNotSupported', `Unsupported request: ${request}`);
     }
   }
 }
 
 // ── Transaction ───────────────────────────────────────────────────────────────
 
+/** Who sends the transaction: scopes every query to the estate and signs the audit log. */
+type WfsEditor = { estateId: number; userId: number; ip: string | undefined };
+
+type InsertedFeature = { typeName: string; id: number };
+
+class WfsException extends Error {
+  constructor(public code: string, message: string) { super(message); }
+}
+
 export async function wfsTransaction(req: Request, res: Response) {
   const { id: userId, estateId } = req.wfsUser!;
-  const raw = req.body as string;
+  const editor: WfsEditor = { estateId, userId, ip: req.ip };
 
-  let doc: XmlDocument;
-  try {
-    doc = new DOMParser().parseFromString(raw, 'text/xml') as XmlDocument;
-  } catch {
-    const e = exception('InvalidParameter', 'Could not parse XML body.');
-    return sendXml(res, e.status, e.body);
-  }
-
-  const txEl = doc.documentElement;
-  if (!txEl) {
-    const e = exception('InvalidParameter', 'Could not parse XML body.');
-    return sendXml(res, e.status, e.body);
-  }
-  const children: Element[] = [];
-  for (let i = 0; i < txEl.childNodes.length; i++) {
-    const c = txEl.childNodes[i] as unknown as Element;
-    if (c.nodeType === 1) children.push(c);
-  }
+  const operations = parseTransactionOperations(req.body as string);
+  if (!operations) return sendException(res, 'InvalidParameter', 'Could not parse XML body.');
 
   let inserted = 0, updated = 0, deleted = 0;
-  const insertedFeatures: { typeName: string; id: number }[] = [];
+  const insertedFeatures: InsertedFeature[] = [];
 
   try {
-    for (const op of children) {
+    for (const op of operations) {
       switch (op.localName) {
-        case 'Insert':  { const d = await handleInsert(op, estateId, userId, req.ip); inserted += d.count; insertedFeatures.push(...d.features); break; }
-        case 'Update':  { const d = await handleUpdate(op, estateId, userId, req.ip); updated  += d; break; }
-        case 'Delete':  { const d = await handleDelete(op, estateId, userId, req.ip); deleted  += d; break; }
+        case 'Insert': {
+          const features = await handleInsert(op, editor);
+          inserted += features.length;
+          insertedFeatures.push(...features);
+          break;
+        }
+        case 'Update': updated += await handleUpdate(op, editor); break;
+        case 'Delete': deleted += await handleDelete(op, editor); break;
         default: break;
       }
     }
   } catch (err) {
-    if (err instanceof WfsException) {
-      const e = exception(err.code, err.message);
-      return sendXml(res, e.status, e.body);
-    }
+    if (err instanceof WfsException) return sendException(res, err.code, err.message);
     logError('[wfs:Transaction]', err);
-    const e = exception('InternalError', 'Server error.', 500);
-    return sendXml(res, e.status, e.body);
+    return sendException(res, 'InternalError', 'Server error.', 500);
   }
 
+  sendXml(res, 200, transactionResponse(inserted, updated, deleted, insertedFeatures));
+}
+
+/** The Insert/Update/Delete elements of a Transaction, or null if the body isn't XML. */
+function parseTransactionOperations(raw: string): Element[] | null {
+  let doc: XmlDocument;
+  try {
+    doc = new DOMParser().parseFromString(raw, 'text/xml') as XmlDocument;
+  } catch {
+    return null;
+  }
+  const txEl = doc.documentElement;
+  if (!txEl) return null;
+  return childElements(txEl as unknown as Element);
+}
+
+function transactionResponse(inserted: number, updated: number, deleted: number, insertedFeatures: InsertedFeature[]): string {
   const insertResults = insertedFeatures.length > 0
     ? `\n  <wfs:InsertResults>\n${insertedFeatures.map(f => `    <wfs:Feature><ogc:FeatureId fid="${escapeXml(f.typeName)}.${f.id}"/></wfs:Feature>`).join('\n')}\n  </wfs:InsertResults>`
     : '';
 
-  const body = `<?xml version="1.0" encoding="UTF-8"?>
+  return `<?xml version="1.0" encoding="UTF-8"?>
 <wfs:TransactionResponse xmlns:wfs="${WFS_NS}" xmlns:ogc="http://www.opengis.net/ogc" version="1.1.0">
   <wfs:TransactionSummary>
     <wfs:totalInserted>${inserted}</wfs:totalInserted>
@@ -499,13 +512,9 @@ export async function wfsTransaction(req: Request, res: Response) {
     <wfs:totalDeleted>${deleted}</wfs:totalDeleted>
   </wfs:TransactionSummary>${insertResults}
 </wfs:TransactionResponse>`;
-
-  sendXml(res, 200, body);
 }
 
-class WfsException extends Error {
-  constructor(public code: string, message: string) { super(message); }
-}
+// ── Shared rules for Insert, Update and Delete ────────────────────────────────
 
 /**
  * Nickname, status and status date as sent by QGIS. `undefined` = the
@@ -532,231 +541,242 @@ function standDetailsFromAttributes(attrs: StandAttributes): StandDetailsInput {
 
 const hasDetails = (d: StandDetailsInput) => d.nickname !== undefined || d.status !== undefined || d.statusDate !== undefined;
 
+type AreaInEstate = { id: number; name: string; hasGeofile: boolean };
+
+/** The area, if it belongs to the editor's estate. */
+async function findAreaInEstate(areaId: number, estateId: number): Promise<AreaInEstate | null> {
+  const [area] = await db
+    .select({ id: areasTable.id, name: areasTable.name, hasGeofile: sql<boolean>`geofile IS NOT NULL` })
+    .from(areasTable)
+    .where(and(eq(areasTable.id, areaId), eq(areasTable.estateId, estateId)))
+    .limit(1);
+  return area ?? null;
+}
+
+/** The area's boundary polygon in any of the GML forms QGIS sends. */
+function findPolygonElement(container: Element): Element | null {
+  return getChildElement(container, 'MultiSurface')
+    ?? getChildElement(container, 'MultiPolygon')
+    ?? getChildElement(container, 'GeometryCollection')
+    ?? getChildElement(container, 'Polygon');
+}
+
+/** The number at the end of a feature id such as "stands_3.42". */
+function parseFeatureId(fid: string): number | null {
+  const id = Number(fid.split('.').pop() ?? '');
+  return isNaN(id) ? null : id;
+}
+
+/** QGIS sends booleans as "1" or "true". */
+const isFlagSet = (raw: string | null | undefined) => raw === '1' || raw === 'true';
+
+/**
+ * Refuses a stand point outside the area's boundary, unless the user set
+ * force_outside_area. Areas without a boundary accept any point.
+ */
+async function assertInsideArea(area: AreaInEstate, pointGml: string, force: boolean): Promise<void> {
+  if (force || !area.hasGeofile) return;
+  const [within] = await db
+    .select({ ok: sql<boolean>`ST_Within(ST_GeomFromGML(${pointGml}), geofile)` })
+    .from(areasTable)
+    .where(eq(areasTable.id, area.id));
+
+  if (!within?.ok) {
+    throw new WfsException(
+      'OutsideArea',
+      `Stand point is outside the boundary of "${area.name}". To save it anyway, set the force_outside_area attribute to 1 and save again.`,
+    );
+  }
+}
+
+function standNumberTaken(number: string): WfsException {
+  return new WfsException('InvalidParameterValue', `Stand ${number} already exists in this area. Use another number.`);
+}
+
 // ── Insert ────────────────────────────────────────────────────────────────────
 
-async function handleInsert(op: Element, estateId: number, userId: number, ip: string | undefined): Promise<{ count: number; features: { typeName: string; id: number }[] }> {
-  let count = 0;
-  const features: { typeName: string; id: number }[] = [];
-  for (let i = 0; i < op.childNodes.length; i++) {
-    const featureEl = op.childNodes[i] as Element;
-    if (featureEl.nodeType !== 1) continue;
+/** Each child of <Insert> is one feature: an area boundary (area_N) or a stand (stands_N). */
+async function handleInsert(op: Element, editor: WfsEditor): Promise<InsertedFeature[]> {
+  const features: InsertedFeature[] = [];
+  for (const featureEl of childElements(op)) {
     const typeName = featureEl.localName;
-
     const areaPolygonId = parseAreaPolygonId(typeName);
-    if (areaPolygonId !== null) {
-      const [area] = await db
-        .select({ id: areasTable.id, hasGeofile: sql<boolean>`geofile IS NOT NULL` })
-        .from(areasTable)
-        .where(and(eq(areasTable.id, areaPolygonId), eq(areasTable.estateId, estateId)))
-        .limit(1);
-
-      if (!area) throw new WfsException('InvalidParameter', 'Area not found.');
-      if (area.hasGeofile) throw new WfsException('OperationNotSupported', 'Area boundary already exists. Use the editing tools to modify it.');
-
-      const geofileEl = getChildElement(featureEl, 'geofile');
-      const geomEl = geofileEl
-        ? (getChildElement(geofileEl, 'MultiSurface') ?? getChildElement(geofileEl, 'MultiPolygon') ?? getChildElement(geofileEl, 'GeometryCollection') ?? getChildElement(geofileEl, 'Polygon'))
-        : null;
-
-      if (!geomEl) throw new WfsException('MissingParameter', 'Geometry is required.');
-
-      const wkt = gmlPolygonToWkt(geomEl);
-      if (!wkt) throw new WfsException('InvalidParameter', 'Could not parse geometry.');
-
-      await db
-        .update(areasTable)
-        .set({ geofile: sql`ST_GeomFromText(${wkt}, 4326)` })
-        .where(eq(areasTable.id, areaPolygonId));
-
-      await audit({ userId, event: 'area_updated', ip, metadata: { areaId: areaPolygonId, source: 'wfs' } });
-      features.push({ typeName, id: area.id });
-      count++;
-    } else {
-      const areaId = parseAreaId(typeName);
-      if (areaId === null) throw new WfsException('InvalidParameter', `Unknown feature type: ${typeName}`);
-
-      const [area] = await db
-        .select({ id: areasTable.id, name: areasTable.name, hasGeofile: sql<boolean>`geofile IS NOT NULL` })
-        .from(areasTable)
-        .where(and(eq(areasTable.id, areaId), eq(areasTable.estateId, estateId)))
-        .limit(1);
-
-      if (!area) throw new WfsException('InvalidParameter', 'Area not found.');
-
-      // Without a number the stand gets the next "NOT-NAMED-<n>"; it can be renamed later.
-      const number = getChildText(featureEl, 'number')?.trim() || await nextUnnamedNumber(db, areaId);
-      if (await numberTaken(db, areaId, number)) {
-        throw new WfsException('InvalidParameterValue', `Stand ${number} already exists in this area. Use another number.`);
-      }
-
-      const details = standDetailsFromAttributes({
-        nickname: getChildText(featureEl, 'nickname') ?? undefined,
-        status: getChildText(featureEl, 'status') ?? undefined,
-        status_date: getChildText(featureEl, 'status_date') ?? undefined,
-      });
-
-      const forceRaw = getChildText(featureEl, 'force_outside_area');
-      const force = forceRaw === '1' || forceRaw === 'true';
-
-      const locationEl = getChildElement(featureEl, 'location');
-      const pointEl = locationEl ? getChildElement(locationEl, 'Point') : null;
-      const pointGml = pointEl ? serializeElement(pointEl) : null;
-
-      if (pointGml && !force && area.hasGeofile) {
-        const [within] = await db
-          .select({ ok: sql<boolean>`ST_Within(ST_GeomFromGML(${pointGml}), geofile)` })
-          .from(areasTable)
-          .where(eq(areasTable.id, areaId));
-
-        if (!within?.ok) {
-          throw new WfsException(
-            'OutsideArea',
-            `Stand point is outside the boundary of "${area.name}". To save it anyway, set the force_outside_area attribute to 1 and save again.`,
-          );
-        }
-      }
-
-      const [stand] = await db
-        .insert(standsTable)
-        .values({
-          number,
-          areaId,
-          ...(pointGml ? { location: sql`ST_GeomFromGML(${pointGml})` } : {}),
-        })
-        .returning({ id: standsTable.id });
-      if (hasDetails(details)) await updateStandDetails(db, estateId, stand.id, details);
-
-      await audit({ userId, event: 'stand_created', ip, metadata: { standId: stand.id, areaId, source: 'wfs' } });
-      features.push({ typeName, id: stand.id });
-      count++;
-    }
+    const id = areaPolygonId !== null
+      ? await insertAreaBoundary(featureEl, areaPolygonId, editor)
+      : await insertStand(featureEl, typeName, editor);
+    features.push({ typeName, id });
   }
-  return { count, features };
+  return features;
+}
+
+/** Sets the boundary of an area that has none yet. Returns the area's id. */
+async function insertAreaBoundary(featureEl: Element, areaId: number, editor: WfsEditor): Promise<number> {
+  const area = await findAreaInEstate(areaId, editor.estateId);
+  if (!area) throw new WfsException('InvalidParameter', 'Area not found.');
+  if (area.hasGeofile) throw new WfsException('OperationNotSupported', 'Area boundary already exists. Use the editing tools to modify it.');
+
+  const geofileEl = getChildElement(featureEl, 'geofile');
+  const geomEl = geofileEl ? findPolygonElement(geofileEl) : null;
+  if (!geomEl) throw new WfsException('MissingParameter', 'Geometry is required.');
+
+  const wkt = gmlPolygonToWkt(geomEl);
+  if (!wkt) throw new WfsException('InvalidParameter', 'Could not parse geometry.');
+
+  await db
+    .update(areasTable)
+    .set({ geofile: sql`ST_GeomFromText(${wkt}, 4326)` })
+    .where(eq(areasTable.id, areaId));
+
+  await audit({ userId: editor.userId, event: 'area_updated', ip: editor.ip, metadata: { areaId, source: 'wfs' } });
+  return area.id;
+}
+
+/** Creates a stand in the area named by the type (stands_N). Returns the new stand's id. */
+async function insertStand(featureEl: Element, typeName: string, editor: WfsEditor): Promise<number> {
+  const areaId = parseAreaId(typeName);
+  if (areaId === null) throw new WfsException('InvalidParameter', `Unknown feature type: ${typeName}`);
+
+  const area = await findAreaInEstate(areaId, editor.estateId);
+  if (!area) throw new WfsException('InvalidParameter', 'Area not found.');
+
+  // Without a number the stand gets the next "NOT-NAMED-<n>"; it can be renamed later.
+  const number = getChildText(featureEl, 'number')?.trim() || await nextUnnamedNumber(db, areaId);
+  if (await numberTaken(db, areaId, number)) throw standNumberTaken(number);
+
+  const details = standDetailsFromAttributes({
+    nickname: getChildText(featureEl, 'nickname') ?? undefined,
+    status: getChildText(featureEl, 'status') ?? undefined,
+    status_date: getChildText(featureEl, 'status_date') ?? undefined,
+  });
+
+  const locationEl = getChildElement(featureEl, 'location');
+  const pointEl = locationEl ? getChildElement(locationEl, 'Point') : null;
+  const pointGml = pointEl ? serializeElement(pointEl) : null;
+  if (pointGml) await assertInsideArea(area, pointGml, isFlagSet(getChildText(featureEl, 'force_outside_area')));
+
+  const [stand] = await db
+    .insert(standsTable)
+    .values({
+      number,
+      areaId,
+      ...(pointGml ? { location: sql`ST_GeomFromGML(${pointGml})` } : {}),
+    })
+    .returning({ id: standsTable.id });
+  if (hasDetails(details)) await updateStandDetails(db, editor.estateId, stand.id, details);
+
+  await audit({ userId: editor.userId, event: 'stand_created', ip: editor.ip, metadata: { standId: stand.id, areaId, source: 'wfs' } });
+  return stand.id;
 }
 
 // ── Update ────────────────────────────────────────────────────────────────────
 
-async function handleUpdate(op: Element, estateId: number, userId: number, ip: string | undefined): Promise<number> {
-  const typeName = stripNs(op.getAttribute('typeName') ?? '');
+/**
+ * The properties of an <Update>. `values` holds the <Value> of each property;
+ * `sent` also lists properties sent without a value (which clear the attribute).
+ */
+type UpdatedProperties = { values: Record<string, Element>; sent: Set<string> };
+
+function readUpdatedProperties(op: Element): UpdatedProperties {
+  const values: Record<string, Element> = {};
+  const sent = new Set<string>();
+  for (const prop of getElementsByLocalName(op, 'Property')) {
+    const nameEl = getChildElement(prop, 'Name');
+    const valueEl = getChildElement(prop, 'Value');
+    if (nameEl?.textContent) {
+      const name = stripNs(nameEl.textContent.trim());
+      sent.add(name);
+      if (valueEl) values[name] = valueEl;
+    }
+  }
+  return { values, sent };
+}
+
+/** The id of the one feature an <Update> changes. */
+function readUpdatedFeatureId(op: Element): number {
   const filterEl = getChildElement(op, 'Filter');
   const featureIdEl = filterEl ? getElementsByLocalName(filterEl, 'FeatureId')[0] ?? getElementsByLocalName(filterEl, 'GmlObjectId')[0] : null;
   // WFS 1.1.0: QGIS uses GmlObjectId with gml:id attribute; FeatureId uses fid.
   const fid = featureIdEl?.getAttribute('fid') ?? featureIdEl?.getAttribute('gml:id') ?? featureIdEl?.getAttribute('id');
   if (!fid) throw new WfsException('MissingParameter', 'Filter with FeatureId is required for Update.');
 
-  const idStr = fid.split('.').pop() ?? '';
-  const featureId = Number(idStr);
-  if (isNaN(featureId)) throw new WfsException('InvalidParameter', `Invalid feature id: ${fid}`);
+  const featureId = parseFeatureId(fid);
+  if (featureId === null) throw new WfsException('InvalidParameter', `Invalid feature id: ${fid}`);
+  return featureId;
+}
 
-  const props: Record<string, Element> = {};
-  const propNames: Record<string, true> = {};
-  const propertyEls = getElementsByLocalName(op, 'Property');
-  for (const prop of propertyEls) {
-    const nameEl = getChildElement(prop, 'Name');
-    const valueEl = getChildElement(prop, 'Value');
-    if (nameEl?.textContent) {
-      const name = stripNs(nameEl.textContent.trim());
-      propNames[name] = true;
-      if (valueEl) props[name] = valueEl;
-    }
-  }
+async function handleUpdate(op: Element, editor: WfsEditor): Promise<number> {
+  const typeName = stripNs(op.getAttribute('typeName') ?? '');
+  const featureId = readUpdatedFeatureId(op);
+  const props = readUpdatedProperties(op);
 
   const areaPolygonId = parseAreaPolygonId(typeName);
-  if (areaPolygonId !== null) {
-    const [area] = await db
-      .select({ id: areasTable.id })
-      .from(areasTable)
-      .where(and(eq(areasTable.id, areaPolygonId), eq(areasTable.estateId, estateId)))
-      .limit(1);
-    if (!area) throw new WfsException('NotFound', 'Area not found.');
+  if (areaPolygonId !== null) await updateAreaBoundary(areaPolygonId, props, editor);
+  else await updateStand(typeName, featureId, props, editor);
+  return 1;
+}
 
-    const updates: Record<string, unknown> = {};
-    if (props['name']) updates.name = props['name'].textContent?.trim();
+/** Renames an area or replaces its boundary. */
+async function updateAreaBoundary(areaId: number, { values }: UpdatedProperties, editor: WfsEditor): Promise<void> {
+  if (!(await findAreaInEstate(areaId, editor.estateId))) throw new WfsException('NotFound', 'Area not found.');
 
-    const geofileValueEl = props['geofile'];
-    if (geofileValueEl) {
-      const geomEl = getChildElement(geofileValueEl, 'MultiSurface') ?? getChildElement(geofileValueEl, 'MultiPolygon') ?? getChildElement(geofileValueEl, 'GeometryCollection') ?? getChildElement(geofileValueEl, 'Polygon');
-      if (geomEl) {
-        const wkt = gmlPolygonToWkt(geomEl);
-        if (wkt) updates.geofile = sql`ST_GeomFromText(${wkt}, 4326)`;
-      }
-    }
+  const updates: Record<string, unknown> = {};
+  if (values['name']) updates.name = values['name'].textContent?.trim();
 
-    if (Object.keys(updates).length > 0) {
-      await db.update(areasTable).set(updates).where(eq(areasTable.id, areaPolygonId));
-      await audit({ userId, event: 'area_updated', ip, metadata: { areaId: areaPolygonId, source: 'wfs' } });
-    }
-    return 1;
+  const geomEl = values['geofile'] ? findPolygonElement(values['geofile']) : null;
+  const wkt = geomEl ? gmlPolygonToWkt(geomEl) : null;
+  if (wkt) updates.geofile = sql`ST_GeomFromText(${wkt}, 4326)`;
+
+  if (Object.keys(updates).length > 0) {
+    await db.update(areasTable).set(updates).where(eq(areasTable.id, areaId));
+    await audit({ userId: editor.userId, event: 'area_updated', ip: editor.ip, metadata: { areaId, source: 'wfs' } });
   }
+}
 
+/** Changes a stand's number, position, nickname or status. */
+async function updateStand(typeName: string, standId: number, { values, sent }: UpdatedProperties, editor: WfsEditor): Promise<void> {
   const areaId = parseAreaId(typeName);
   if (areaId === null) throw new WfsException('InvalidParameter', `Unknown feature type: ${typeName}`);
 
-  const [area] = await db
-    .select({ id: areasTable.id, name: areasTable.name, hasGeofile: sql<boolean>`geofile IS NOT NULL` })
-    .from(areasTable)
-    .where(and(eq(areasTable.id, areaId), eq(areasTable.estateId, estateId)))
-    .limit(1);
+  const area = await findAreaInEstate(areaId, editor.estateId);
   if (!area) throw new WfsException('NotFound', 'Area not found.');
 
   const [stand] = await db
     .select({ id: standsTable.id })
     .from(standsTable)
-    .where(and(eq(standsTable.id, featureId), eq(standsTable.areaId, areaId)))
+    .where(and(eq(standsTable.id, standId), eq(standsTable.areaId, areaId)))
     .limit(1);
   if (!stand) throw new WfsException('NotFound', 'Stand not found.');
 
   const updates: Record<string, unknown> = {};
-  const newNumber = props['number']?.textContent?.trim();
+  const newNumber = values['number']?.textContent?.trim();
   if (newNumber) {
-    if (await numberTaken(db, areaId, newNumber, featureId)) {
-      throw new WfsException('InvalidParameterValue', `Stand ${newNumber} already exists in this area. Use another number.`);
-    }
+    if (await numberTaken(db, areaId, newNumber, standId)) throw standNumberTaken(newNumber);
     updates.number = newNumber;
   }
 
   // A Property without a Value (or an empty one) clears the attribute.
-  const sent = (name: string) => (name in propNames ? (props[name]?.textContent?.trim() || null) : undefined);
-  const details = standDetailsFromAttributes({ nickname: sent('nickname'), status: sent('status'), status_date: sent('status_date') });
+  const textOf = (name: string) => (sent.has(name) ? (values[name]?.textContent?.trim() || null) : undefined);
+  const details = standDetailsFromAttributes({ nickname: textOf('nickname'), status: textOf('status'), status_date: textOf('status_date') });
 
-  const forceRaw = props['force_outside_area']?.textContent?.trim();
-  const force = forceRaw === '1' || forceRaw === 'true';
-
-  const locationValueEl = props['location'];
-  if (locationValueEl) {
-    const pointEl = getChildElement(locationValueEl, 'Point');
-    const pointGml = pointEl ? serializeElement(pointEl) : null;
-    if (pointGml) {
-      if (!force && area.hasGeofile) {
-        const [within] = await db
-          .select({ ok: sql<boolean>`ST_Within(ST_GeomFromGML(${pointGml}), geofile)` })
-          .from(areasTable)
-          .where(eq(areasTable.id, areaId));
-
-        if (!within?.ok) {
-          throw new WfsException(
-            'OutsideArea',
-            `Stand point is outside the boundary of "${area.name}". To save it anyway, set the force_outside_area attribute to 1 and save again.`,
-          );
-        }
-      }
-      updates.location = sql`ST_GeomFromGML(${pointGml})`;
-    }
+  const pointEl = values['location'] ? getChildElement(values['location'], 'Point') : null;
+  const pointGml = pointEl ? serializeElement(pointEl) : null;
+  if (pointGml) {
+    await assertInsideArea(area, pointGml, isFlagSet(values['force_outside_area']?.textContent?.trim()));
+    updates.location = sql`ST_GeomFromGML(${pointGml})`;
   }
 
-  if (Object.keys(updates).length > 0) {
-    await db.update(standsTable).set(updates).where(eq(standsTable.id, featureId));
+  const changed = Object.keys(updates).length > 0;
+  if (changed) await db.update(standsTable).set(updates).where(eq(standsTable.id, standId));
+  if (hasDetails(details)) await updateStandDetails(db, editor.estateId, standId, details);
+  if (changed || hasDetails(details)) {
+    await audit({ userId: editor.userId, event: 'stand_updated', ip: editor.ip, metadata: { standId, areaId, source: 'wfs' } });
   }
-  if (hasDetails(details)) await updateStandDetails(db, estateId, featureId, details);
-  if (Object.keys(updates).length > 0 || hasDetails(details)) {
-    await audit({ userId, event: 'stand_updated', ip, metadata: { standId: featureId, areaId, source: 'wfs' } });
-  }
-  return 1;
 }
 
 // ── Delete ────────────────────────────────────────────────────────────────────
 
-async function handleDelete(op: Element, estateId: number, userId: number, ip: string | undefined): Promise<number> {
+/** Deletes the stands named in the filter. Areas can only be deleted in the web app. */
+async function handleDelete(op: Element, editor: WfsEditor): Promise<number> {
   const typeName = stripNs(op.getAttribute('typeName') ?? '');
 
   if (parseAreaPolygonId(typeName) !== null) {
@@ -766,33 +786,26 @@ async function handleDelete(op: Element, estateId: number, userId: number, ip: s
   const areaId = parseAreaId(typeName);
   if (areaId === null) throw new WfsException('InvalidParameter', `Unknown feature type: ${typeName}`);
 
+  // Another estate's area: nothing to delete.
+  if (!(await findAreaInEstate(areaId, editor.estateId))) return 0;
+
   const filterEl = getChildElement(op, 'Filter');
   const featureIdEls = filterEl ? getElementsByLocalName(filterEl, 'FeatureId').concat(getElementsByLocalName(filterEl, 'GmlObjectId')) : [];
 
   let count = 0;
   for (const fidEl of featureIdEls) {
-    const fid = fidEl.getAttribute('fid') ?? fidEl.getAttribute('id') ?? '';
-    const idStr = fid.split('.').pop() ?? '';
-    const featureId = Number(idStr);
-    if (isNaN(featureId)) continue;
+    const standId = parseFeatureId(fidEl.getAttribute('fid') ?? fidEl.getAttribute('id') ?? '');
+    if (standId === null) continue;
 
     const [stand] = await db
       .select({ id: standsTable.id })
       .from(standsTable)
-      .where(and(eq(standsTable.id, featureId), eq(standsTable.areaId, areaId)))
+      .where(and(eq(standsTable.id, standId), eq(standsTable.areaId, areaId)))
       .limit(1);
+    if (!stand) continue;
 
-    // verify the area belongs to this estate
-    const [area] = await db
-      .select({ id: areasTable.id })
-      .from(areasTable)
-      .where(and(eq(areasTable.id, areaId), eq(areasTable.estateId, estateId)))
-      .limit(1);
-
-    if (!stand || !area) continue;
-
-    await db.delete(standsTable).where(eq(standsTable.id, featureId));
-    await audit({ userId, event: 'stand_deleted', ip, metadata: { standId: featureId, areaId, source: 'wfs' } });
+    await db.delete(standsTable).where(eq(standsTable.id, standId));
+    await audit({ userId: editor.userId, event: 'stand_deleted', ip: editor.ip, metadata: { standId, areaId, source: 'wfs' } });
     count++;
   }
   return count;
