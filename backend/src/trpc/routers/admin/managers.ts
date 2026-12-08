@@ -1,14 +1,12 @@
-import crypto from 'crypto'
 import { TRPCError } from '@trpc/server'
 import { eq } from 'drizzle-orm'
 import { z } from 'zod'
 import { db } from '@/db'
-import { usersTable, userAuthTokensTable } from '@/db/schema'
+import { usersTable } from '@/db/schema'
 import { accountsTable } from '@/db/schema/accounts'
 import { audit } from '@/services/audit'
-import { renderTemplate, sendMail } from '@/services/mail'
+import { replaceActivationToken, sendActivationEmail } from '@/services/activation'
 import { getBaseUrl } from '@/utils/url'
-import { logError } from '@/utils/logError'
 import { adminProcedure, router } from '../../trpc'
 
 export const adminManagersRouter = router({
@@ -52,27 +50,9 @@ export const adminManagersRouter = router({
         .limit(1)
       if (!row) throw new TRPCError({ code: 'NOT_FOUND', message: 'Manager not found.' })
 
-      const token = crypto.randomUUID()
-      const expiresAt = new Date(Date.now() + 1000 * 60 * 60 * 48)
-
-      await db.transaction(async (tx) => {
-        await tx.delete(userAuthTokensTable).where(eq(userAuthTokensTable.userId, input.id))
-        await tx.insert(userAuthTokensTable).values({ userId: input.id, token, type: 'activation', expiresAt })
-      })
-
+      const activation = await db.transaction((tx) => replaceActivationToken(tx, input.id))
       await audit({ userId: ctx.user.id, event: 'user_resend_activation', ip: ctx.ip, metadata: { targetUserId: input.id } })
-
-      try {
-        const html = await renderTemplate('activation', {
-          firstName: row.firstName,
-          activationLink: `${getBaseUrl(ctx.req)}/activate/${token}`,
-          year: new Date().getFullYear(),
-          expiresAt,
-        })
-        await sendMail({ to: row.email, subject: 'Activate your Hunt Hub account', html })
-      } catch (err) {
-        logError('[email error] Failed to send activation email:', err)
-      }
+      await sendActivationEmail(row, activation, getBaseUrl(ctx.req))
 
       return { ok: true }
     }),

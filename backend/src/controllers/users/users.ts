@@ -1,5 +1,4 @@
 import { Request, Response } from 'express';
-import crypto from 'crypto';
 import { eq } from 'drizzle-orm';
 import { db } from '../../db';
 import { usersTable, userAuthTokensTable } from '../../db/schema';
@@ -7,6 +6,7 @@ import { accountsTable } from '../../db/schema/accounts';
 import { updateUserSchema } from '@/schemas';
 import { getBaseUrl } from '@/utils/url';
 import { audit } from '@/services/audit';
+import { replaceActivationToken } from '@/services/activation';
 import { logError } from '@/utils/logError';
 
 export async function getUser(req: Request, res: Response) {
@@ -201,17 +201,7 @@ export async function resendActivation(req: Request, res: Response) {
 
     if (!existing) return res.status(404).send('User not found');
 
-    const token = crypto.randomUUID();
-
-    await db.transaction(async (tx) => {
-      await tx.delete(userAuthTokensTable).where(eq(userAuthTokensTable.userId, Number(id)));
-      await tx.insert(userAuthTokensTable).values({
-        userId:    Number(id),
-        token,
-        type:      'activation',
-        expiresAt: new Date(Date.now() + 1000 * 60 * 60 * 48),
-      });
-    });
+    await db.transaction((tx) => replaceActivationToken(tx, Number(id)));
 
     await audit({
       userId: sessionUser.id,

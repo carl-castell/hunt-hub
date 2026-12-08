@@ -1,4 +1,3 @@
-import crypto from 'crypto'
 import { TRPCError } from '@trpc/server'
 import { and, eq, inArray } from 'drizzle-orm'
 import { z } from 'zod'
@@ -6,12 +5,10 @@ import { db } from '@/db'
 import { estatesTable } from '@/db/schema/estates'
 import { usersTable } from '@/db/schema/users'
 import { accountsTable } from '@/db/schema/accounts'
-import { userAuthTokensTable } from '@/db/schema'
 import { createEstateSchema, addManagerSchema } from '@/schemas'
 import { audit } from '@/services/audit'
-import { renderTemplate, sendMail } from '@/services/mail'
+import { createInvitedUser, sendActivationEmail } from '@/services/activation'
 import { getBaseUrl } from '@/utils/url'
-import { logError } from '@/utils/logError'
 import { adminProcedure, router } from '../../trpc'
 
 export const adminEstatesRouter = router({
@@ -70,29 +67,11 @@ export const adminEstatesRouter = router({
   addManager: adminProcedure
     .input(addManagerSchema)
     .mutation(async ({ input, ctx }) => {
-      const token = crypto.randomUUID()
-      const expiresAt = new Date(Date.now() + 1000 * 60 * 60 * 48)
-
-      await db.transaction(async (tx) => {
-        const [manager] = await tx.insert(usersTable)
-          .values({ firstName: input.firstName, lastName: input.lastName, role: 'manager', estateId: input.estateId })
-          .returning()
-        await tx.insert(accountsTable).values({ userId: manager.id, email: input.email, password: null, active: false })
-        await tx.insert(userAuthTokensTable).values({ userId: manager.id, token, type: 'activation', expiresAt })
-      })
-
-      try {
-        const baseUrl = getBaseUrl(ctx.req)
-        const html = await renderTemplate('activation', {
-          firstName: input.firstName,
-          activationLink: `${baseUrl}/activate/${token}`,
-          year: new Date().getFullYear(),
-          expiresAt,
-        })
-        await sendMail({ to: input.email, subject: 'Activate your Hunt Hub account', html })
-      } catch (err) {
-        logError('[email error] Failed to send activation email:', err)
-      }
+      const { firstName, lastName, email, estateId } = input
+      const { activation } = await db.transaction((tx) =>
+        createInvitedUser(tx, { firstName, lastName, email, role: 'manager', estateId }),
+      )
+      await sendActivationEmail({ firstName, email }, activation, getBaseUrl(ctx.req))
 
       return { ok: true }
     }),
