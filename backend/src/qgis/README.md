@@ -109,7 +109,7 @@ QGIS talks to Hunt Hub through the standard **OGC WFS-T 1.1.0** interface at `/w
 - **Feature types:** `area_<id>` (MultiPolygon boundary) and `stands_<id>` (points with `number`, `nickname`, `status`, `status_date` and `force_outside_area`), only for the key owner's estate. Coordinates in EPSG:4326.
 - **Keys** are created on the manager Account page (`src/controllers/manager/account.ts`) and stored in `accounts.wfs_token`.
 - **iPhone sync:** database triggers update `updated_at` and record deletions (migration `0011_mobile_sync`), so QGIS changes reach the app with the next sync without any extra code.
-- **Tests:** `src/tests/integration/wfs.test.ts` (whole flow against PostGIS), `src/tests/unit/controllers/wfs.test.ts`, `src/tests/unit/middleware/wfs-auth.test.ts`.
+- **Tests:** `src/tests/integration/wfs.test.ts` (whole flow against PostGIS), `src/qgis/controller.test.ts`, `src/qgis/requireWfsAuth.test.ts`.
 - **Try it without QGIS:**
   ```
   curl "http://localhost:3000/wfs?SERVICE=WFS&REQUEST=GetCapabilities&token=<key>"

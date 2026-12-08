@@ -1,13 +1,13 @@
 {
   "name": "@hunt-hub/backend",
   "version": "1.0.0",
-  "main": "dist/index.js",
+  "main": "dist/src/index.js",
   "scripts": {
-    "build": "tsc && tsc-alias",
+    "build": "tsc -p tsconfig.build.json && tsc-alias -p tsconfig.build.json",
     "start": "node dist/src/index.js",
     "dev": "nodemon",
-    "test:unit": "vitest run src/tests/unit",
-    "test:integration": "vitest run src/tests/integration",
+    "test:unit": "vitest run --project unit",
+    "test:integration": "vitest run --project integration",
     "test:e2e": "vitest run --project e2e",
     "test:workers": "vitest run --project workers",
     "test:all": "vitest run",
