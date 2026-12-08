@@ -1,4 +1,4 @@
-import { defineConfig } from 'vitest/config';
+import { configDefaults, defineConfig } from 'vitest/config';
 import path from 'path';
 
 const alias = { '@': path.resolve('./src') };
@@ -12,7 +12,7 @@ export default defineConfig({
       provider: 'v8',
       reporter: ['text', 'html'],
       include: ['src/**/*.ts'],
-      exclude: ['src/tests/**', 'src/db/**', 'src/types/**', 'src/workers/**', 'src/controllers/wfs.ts', 'src/index.ts', 'src/app.ts'],
+      exclude: ['src/**/*.test.ts', 'src/tests/**', 'src/db/**', 'src/types/**', 'src/workers/**', 'src/qgis/controller.ts', 'src/index.ts', 'src/app.ts'],
     },
     projects: [
       {
@@ -21,7 +21,10 @@ export default defineConfig({
           name: 'unit',
           globals: true,
           environment: 'node',
-          include: ['src/tests/unit/**/*.test.ts'],
+          // Unit tests sit next to the code they test (foo.ts + foo.test.ts).
+          // src/tests/ holds the suites that need a database or a worker thread.
+          include: ['src/**/*.test.ts'],
+          exclude: [...configDefaults.exclude, 'src/tests/**'],
           setupFiles: ['src/tests/setup.unit.ts'],
           env: {
             MAIL_PROVIDER: 'local',
