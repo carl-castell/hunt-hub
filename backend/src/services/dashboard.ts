@@ -83,6 +83,7 @@ export function huntTodos(event: EventSummary, invitations: InvitationRow[], tod
   return todos;
 }
 
+/** Everything the start page shows: the to-dos for the next hunts, the areas with their stand problems, and the guest counts. */
 export async function getDashboard(estateId: number, today = todayInGermany()) {
   const [{ upcoming, past }, areas, standCounts, counts] = await Promise.all([
     listEvents(estateId, today),

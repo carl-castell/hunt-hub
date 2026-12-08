@@ -167,6 +167,7 @@ async function requireAreaInEstate(estateId: number, areaId: number): Promise<Ar
   return area;
 }
 
+/** Creates an empty area (no boundary, no stands) in the estate. */
 export async function createArea(estateId: number, name: string): Promise<AreaSummary> {
   const [area] = await db
     .insert(areasTable)
@@ -175,6 +176,7 @@ export async function createArea(estateId: number, name: string): Promise<AreaSu
   return area;
 }
 
+/** Throws AreaNotFoundError if the area doesn't belong to the estate. */
 export async function renameArea(estateId: number, areaId: number, name: string): Promise<void> {
   const area = await requireAreaInEstate(estateId, areaId);
   await db.update(areasTable).set({ name }).where(eq(areasTable.id, area.id));

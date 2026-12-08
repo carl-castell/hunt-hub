@@ -2,6 +2,11 @@ import { db } from '@/db';
 import { auditLogsTable } from '@/db/schema';
 import { logError } from '@/utils/logError';
 
+/**
+ * The audit log: who did what security-relevant thing, when and from where.
+ * Writing it never fails the caller's action (see `audit`).
+ */
+
 type AuditEvent =
   | 'login'
   | 'failed_login'
@@ -53,6 +58,10 @@ interface AuditOptions {
   metadata?: Record<string, unknown>;
 }
 
+/**
+ * Records an audit event. A failed write is logged, not thrown: an outage of
+ * the audit table must not block logins or the change that was audited.
+ */
 export async function audit({ userId, event, ip, metadata }: AuditOptions) {
   try {
     await db.insert(auditLogsTable).values({

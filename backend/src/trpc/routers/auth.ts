@@ -15,6 +15,12 @@ import { verifyCredentials } from '@/services/credentials'
 import { publicProcedure, protectedProcedure, router } from '../trpc'
 import type { Context } from '../context'
 
+/**
+ * Login for the React app: password, then the admin's second factor (code,
+ * first-time setup, backup codes), and logout. Mirrors the server-rendered
+ * flow in `routes/totp.ts`; both share the session and the audit events.
+ */
+
 function checkToken(token: string, secret: string): boolean {
   return new TOTP({ secret: Secret.fromBase32(secret) }).validate({ token: token.trim() }) !== null
 }

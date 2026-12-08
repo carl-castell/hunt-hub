@@ -88,6 +88,7 @@ async function driveList(executor: Executor, eventId: number): Promise<Drive[]> 
   return res.rows.map((d) => ({ ...d, durationMinutes: durationBetween(d.start, d.end) }));
 }
 
+/** The event with its drives, and the suggested start of the next drive. Throws EventNotFoundError. */
 export async function getEvent(estateId: number, eventId: number): Promise<EventDetails> {
   const [row] = await eventRows(db, estateId, eventId);
   if (!row) throw new EventNotFoundError();
@@ -144,6 +145,7 @@ export async function createEvent(
   return { id };
 }
 
+/** Renames the event or moves it to another day (the drive times stay). Throws EventNotFoundError. */
 export async function updateEvent(estateId: number, eventId: number, input: { name: string; date: string }, actor?: Actor) {
   const res = await db.execute(sql`
     UPDATE events SET event_name = ${input.name}, date = ${input.date}
@@ -179,6 +181,11 @@ function checkTimes(start: string, durationMinutes: number) {
   }
 }
 
+/**
+ * Adds a drive; without a name it gets the next free one ("Drive 2" …).
+ * The event's start follows its first drive. Throws DriveRuleError for
+ * impossible times and EventNotFoundError for a foreign event.
+ */
 export async function createDrive(
   estateId: number, eventId: number, input: { name?: string; start: string; durationMinutes: number },
 ): Promise<{ id: number; name: string }> {
@@ -195,6 +202,7 @@ export async function createDrive(
   });
 }
 
+/** Changes name, start and/or length of a drive (the rest stays). Same rules and errors as `createDrive`. */
 export async function updateDrive(
   estateId: number, driveId: number, input: { name?: string; start?: string; durationMinutes?: number },
 ) {

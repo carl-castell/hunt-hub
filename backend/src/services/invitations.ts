@@ -58,6 +58,7 @@ type InvitationDbRow = {
 };
 type GuestDbRow = { id: number; first_name: string; last_name: string; email: string; groups: string[] | null };
 
+/** The guest list of an event with each answer and the state of the guest's documents on the hunt day. */
 export async function listInvitations(estateId: number, eventId: number): Promise<InvitationRow[]> {
   const event = await requireEvent(estateId, eventId);
   const res = await db.execute<InvitationDbRow>(sql`

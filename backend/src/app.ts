@@ -39,6 +39,12 @@ import { db } from './db';
 import { eq, sql } from 'drizzle-orm';
 
 
+/**
+ * Builds the Express app; `index.ts` starts it. The order of the middleware
+ * matters: the health check before sessions, QGIS (/wfs) and the tRPC API
+ * before the CSRF token middleware (which is for the server-rendered forms),
+ * the pages after it, and the error handlers last.
+ */
 const app: Express = express();
 app.set('trust proxy', 1);
 // X-Instance header for the local scaling demo; does nothing unless SHOW_INSTANCE=true.

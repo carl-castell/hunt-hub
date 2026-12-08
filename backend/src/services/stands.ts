@@ -44,6 +44,7 @@ export async function areaOfStand(executor: Executor, standId: number, estateId:
   return res.rows[0]?.area_id ?? null;
 }
 
+/** Whether another stand in the area already has this number (`exceptStandId` is the stand being renamed). */
 export async function numberTaken(executor: Executor, areaId: number, number: string, exceptStandId?: number): Promise<boolean> {
   const res = await executor.execute(sql`
     SELECT 1 FROM stands WHERE area_id = ${areaId} AND number = ${number}

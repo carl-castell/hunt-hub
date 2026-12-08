@@ -11,6 +11,12 @@ import { logError } from '@/utils/logError';
 import { createPersonSchema, updateRoleSchema } from '@/schemas';
 import { createInvitedUser, replaceActivationToken } from '@/services/activation';
 
+/**
+ * The manager's team pages (server-rendered): the estate's managers and
+ * staff, inviting new ones, changing roles, deactivating, reactivating and
+ * deleting. Scoped to the manager's own estate.
+ */
+
 export async function getPeople(req: Request, res: Response) {
   try {
     const user = req.session.user!;

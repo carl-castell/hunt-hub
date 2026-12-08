@@ -6,6 +6,11 @@ import { usersTable } from '../../db/schema/users';
 import { logError } from '@/utils/logError';
 import { areaNameSchema as nameSchema } from '@/schemas';
 
+/**
+ * The manager's guest groups (server-rendered): create, rename and delete
+ * groups and add or remove members. A group belongs to one estate.
+ */
+
 function resolveGroup(req: Request, res: Response) {
   const user = req.session.user!;
   const groupId = Number(req.params.id);

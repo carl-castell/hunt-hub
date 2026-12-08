@@ -3,6 +3,7 @@ import { useNavigate, useParams } from 'react-router-dom'
 import { trpc } from '@/lib/trpc'
 import { Button } from '@/components/ui/button'
 
+/** One admin account: deactivate it, send a new activation link, or delete it. */
 export function AdminDetailPage() {
   const { id } = useParams<{ id: string }>()
   const adminId = Number(id)

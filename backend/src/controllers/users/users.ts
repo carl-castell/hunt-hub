@@ -9,6 +9,12 @@ import { audit } from '@/services/audit';
 import { replaceActivationToken } from '@/services/activation';
 import { logError } from '@/utils/logError';
 
+/**
+ * The user detail pages under /users/:id (server-rendered): view, edit,
+ * deactivate, reactivate, resend the activation link and delete. Who may do
+ * what is checked by `requireUserAccess` (deleting needs an admin).
+ */
+
 export async function getUser(req: Request, res: Response) {
   try {
     const sessionUser = req.session.user!;
