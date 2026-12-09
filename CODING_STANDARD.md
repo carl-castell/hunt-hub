@@ -1,6 +1,6 @@
 # Coding standard
 
-The rules this repo follows (backend, web and mobile). Each rule says **why** and points to an **example** in the code. Where a tool checks a rule, it says so; everything else is checked in code review.
+The rules this repo follows (backend, web and mobile). Each rule says **why**. Where a tool checks a rule, it says so; everything else is checked in code review.
 
 Starting point: the recommended rule sets of `@eslint/js`, `typescript-eslint` and `eslint-plugin-react-hooks`, plus TypeScript `strict`. This document adds the project's own rules on top.
 
@@ -15,8 +15,6 @@ Starting point: the recommended rule sets of `@eslint/js`, `typescript-eslint` a
 | Nothing is merged to `main` unless CI is green: lint, types, unit, integration, e2e, Docker image | `main` deploys to production | `.github/workflows/ci.yml` |
 | **A rule exception is documented where it is made** | the next reader must know it is deliberate, not an oversight | review |
 
-Example of a documented exception: `backend/src/sync/handlers/index.ts` (the one `any` in the source, with the reason above the `eslint-disable` line) and the comments in `eslint.config.mjs` (`any` allowed in tests for loosely typed mocks).
-
 ---
 
 ## 2. Formatting
@@ -24,8 +22,6 @@ Example of a documented exception: `backend/src/sync/handlers/index.ts` (the one
 - **2 spaces** for indentation, no tabs.
 - **Single quotes** for strings.
 - Keep a file's existing style when you change it.
-
-*Why:* consistent layout means a diff only shows real changes.
 
 ---
 
@@ -43,8 +39,6 @@ Example of a documented exception: `backend/src/sync/handlers/index.ts` (the one
 | React hooks | `use` + what it gives | `usePersistentState`, `useQuery` |
 | Other `.ts` files | camelCase, named after what they contain | `standStatus.ts`, `mobileSessions.ts` |
 
-*Why:* a name that says what something is and does needs no comment. The unit in a constant's name (`_MS`, `_BYTES`) prevents unit mistakes.
-
 ---
 
 ## 4. Structure and layers
@@ -56,15 +50,15 @@ routes  →  controllers / tRPC routers / sync handlers / QGIS   (adapters: HTTP
 ```
 
 - **Business rules live in a service, once.** Every client (website, iPhone app, QGIS, server-rendered pages) calls the same service.
-  *Why:* copies of a rule drift apart. *Example:* `backend/src/services/stands.ts` is used by tRPC, the sync push and QGIS; `backend/src/services/activation.ts` replaced 7 copies of the invitation flow.
+  *Why:* copies of a rule drift apart.
 - **Services take plain values (ids, input objects), not `req`/`res`.**
   *Why:* the service can be called from any adapter and tested without HTTP.
 - **Database access is injected.** A service function takes an `Executor` (the database or an open transaction) as its first argument.
-  *Why:* the caller decides about the transaction, and tests can pass a fake. *Example:* `type Executor = Pick<typeof db, 'execute'>` in `services/stands.ts`: the function asks only for what it needs.
+  *Why:* the caller decides about the transaction, and tests can pass a fake. The type asks only for what the function needs (`Pick<typeof db, 'execute'>`).
 - **`backend/src/shared/` has no dependencies** on the database or the server.
-  *Why:* the web and mobile apps import it too. *Example:* `shared/standStatus.ts`.
+  *Why:* the web and mobile apps import it too.
 - **Access control is written once**, as tRPC middleware: `protectedProcedure`, `adminProcedure`, `managerProcedure`, `fieldProcedure` in `backend/src/trpc/trpc.ts`.
-- **Extend by adding, not by editing a switch.** *Example:* a new sync mutation type is a new handler registered in the map in `backend/src/sync/handlers/index.ts`.
+- **Extend by adding, not by editing a switch:** register a new handler in a map instead of adding a `case`.
 - **Imports use the `@/` alias** (`@/db`, `@/services/stands`, `@/components/...`) instead of long `../../` paths.
 
 ---
@@ -72,24 +66,18 @@ routes  →  controllers / tRPC routers / sync handlers / QGIS   (adapters: HTTP
 ## 5. Functions
 
 - **Small, one job, one level of abstraction.** A long function becomes a short one that calls well-named steps.
-  *Example:* `handleInsert` / `handleUpdate` in `backend/src/qgis/controller.ts` read like a table of contents.
 - **Guard clauses first, then the happy path**, instead of nested `if`s.
-  *Example:* `assertInsideArea` in the QGIS controller; `forbidden(user)` at the start of each sync handler.
 - **Values that always travel together become one parameter object.**
-  *Example:* `WfsEditor = { estateId, userId, ip }` instead of three parameters on every QGIS handler.
 - **Repeated handling becomes one helper.**
-  *Example:* `answer()` in `backend/src/sync/handlers/stands.ts` maps the service errors to a sync result once.
 - **Pure functions where possible**, with the current time passed in.
-  *Example:* `resolveStatusDate` in `shared/standStatus.ts`.
 
 ---
 
 ## 6. Values and types
 
 - **No magic numbers or strings:** give them a named constant (see naming).
-  *Example:* `ACTIVATION_TOKEN_TTL_MS = 48 * 60 * 60 * 1000`, written as a calculation so the 48 hours are visible.
+  Write durations as a calculation (`48 * 60 * 60 * 1000`), so the value is readable.
 - **A fixed set of values is an `as const` array with a type and a type guard**, not a free string.
-  *Example:* `STAND_STATUSES`, `StandStatus` and `isStandStatus` in `shared/standStatus.ts`; `FIELD_ROLES` in `trpc/trpc.ts`.
 - **Every input from outside is validated with zod at the boundary:** forms (`backend/src/schemas/index.ts`), tRPC `.input(...)`, sync payloads (`payload` in each `SyncHandler`).
   *Why:* inside the boundary, the types can be trusted.
 
@@ -99,9 +87,9 @@ routes  →  controllers / tRPC routers / sync handlers / QGIS   (adapters: HTTP
 
 - **Services throw domain errors** (a class per case, see naming), not HTTP status codes.
   *Why:* the service doesn't know who called it.
-- **Each adapter translates them**: tRPC maps them to a `TRPCError` (`backend/src/trpc/routers/manager/areas.ts`), the sync handlers to a `MutationResult`, QGIS to a `WfsException`.
+- **Each adapter translates them**: tRPC to a `TRPCError`, the sync handlers to a `MutationResult`, QGIS to a `WfsException`.
 - **Everything else goes to the central error handler** (`backend/src/middlewares/errorHandler.ts`): one answer format with stable codes (`NOT_FOUND`, `FORBIDDEN`, …) and a request id, and no internals shown to the user.
-- **Side work must not break the main flow.** The audit log and the HIBP password check log their own failures instead of throwing (`services/audit.ts`, `services/hibp.ts`).
+- **Side work must not break the main flow.** Things like the audit log or an external check log their own failures instead of throwing.
 - Server code logs with the logger (`backend/src/utils/logger.ts`), not `console.log`. Exception: the command-line scripts in `backend/src/db/` (migrate, seed, reset).
 
 ---
@@ -114,8 +102,6 @@ routes  →  controllers / tRPC routers / sync handlers / QGIS   (adapters: HTTP
 4. **One divider style:** `// ── Name ──`. A file that needs many dividers should probably be split.
 5. **No commented-out code** (git keeps the history) and **no TODO without an issue**.
 
-*Example:* the header of `backend/src/services/stands.ts`, the JSDoc on `lockAreaInEstate` (says *why* it locks).
-
 ---
 
 ## 9. Tests
@@ -126,7 +112,6 @@ routes  →  controllers / tRPC routers / sync handlers / QGIS   (adapters: HTTP
   *Why:* they test a flow, not one file.
 - **SQL and PostGIS logic is tested against a real database**, not mocked. *Why:* a mock only tests my assumptions about the database.
 - **Test names read like a specification**, one behaviour per test, Arrange / Act / Assert.
-  *Example:* `shared/standStatus.test.ts`: "keeps the old date when the status stays the same".
 - **Tests are not shipped:** `backend/tsconfig.build.json` builds only the app.
 - **No refactoring without tests** for the code being changed.
 
