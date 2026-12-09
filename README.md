@@ -42,6 +42,17 @@ npm install
 
 Rule exceptions are documented where they are made: `any` is allowed in tests (loosely typed mocks), and the one `any` in the source (`backend/src/sync/handlers/index.ts`) has a comment explaining why.
 
+## Clean code
+
+The rules this code follows, each with its reason, are in **[CODING_STANDARD.md](CODING_STANDARD.md)** (naming, layers, functions, errors, comments, tests, git). The main principles and where they are applied:
+
+- **Business rules once, in a service** (SRP, DRY): [`backend/src/services/stands.ts`](backend/src/services/stands.ts) is used by the website, the iPhone app and QGIS.
+- **Dependencies passed in, not global:** services take the database or an open transaction as an argument ([`Executor`](backend/src/services/stands.ts#L28)).
+- **Extend by adding, not by editing:** new sync mutation types are registered in a map ([`sync/handlers/index.ts`](backend/src/sync/handlers/index.ts#L9)), no `switch`.
+- **Domain errors, translated at the edge:** services throw typed errors; tRPC, sync and QGIS translate them; everything else goes to one [error handler](backend/src/middlewares/errorHandler.ts).
+- **Pure, testable rules:** [`shared/standStatus.ts`](backend/src/shared/standStatus.ts) with tests that read like a specification.
+- **Refactoring in small steps under tests:** e.g. pull request #28 starts with characterization tests, then extracts and moves the area logic into [`services/areas.ts`](backend/src/services/areas.ts) one commit at a time.
+
 ## Build and deploy
 
 The backend serves the server-rendered pages and, under `/app`, the built React app (`web/dist`). Both are packaged into **one Docker image** (`Dockerfile` in the repo root; see `backend/README.md` → "Running the app in Docker").
