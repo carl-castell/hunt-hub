@@ -125,4 +125,6 @@ routes  →  controllers / tRPC routers / sync handlers / QGIS   (adapters: HTTP
   *Why:* each commit can be reviewed, reverted and found with `git bisect` on its own.
 - **Moves keep their history:** `git mv`, so `git log --follow` still works.
 - **Everything goes through a pull request** with CI green before merge; the PR description says what changed, how it was tested and what was found on the way.
+- **Exception: documentation-only changes** (Markdown files only, no code, configuration or workflow files) may be committed directly to `main`.
+  *Why:* they can't break the build, and a pull request for a doc fix costs more than it protects. CI still runs on every push to `main`.
 - **No secrets in git:** `.env` files are ignored; only `.env.example` templates are committed. Read every line of a commit before committing it, especially generated code.
